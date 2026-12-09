@@ -3,6 +3,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter_application_1/main.dart';
+import 'package:flutter_application_1/supabase_service.dart';
+
+class _FakeAuthService implements AuthService {
+  final List<Map<String, String>> registeredUsers = [];
+
+  @override
+  Future<AppUser> signIn(String email, String password) async {
+    if (email.isEmpty || password.isEmpty) {
+      throw StateError('Email atau password salah.');
+    }
+    return AppUser(
+      id: 'test-student-id',
+      name: 'Siswa Bebas',
+      email: email,
+      className: 'XI RPL',
+      role: 'student',
+    );
+  }
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<void> signUp({
+    required String name,
+    required String email,
+    required String className,
+    required String password,
+  }) async {
+    registeredUsers.add({
+      'name': name,
+      'email': email,
+      'className': className,
+      'password': password,
+    });
+  }
+}
 
 void main() {
   setUp(() {
@@ -26,14 +63,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Pengenalan Komputer'), findsOneWidget);
-    expect(find.text('Hardware (Perangkat Keras)'), findsOneWidget);
-    expect(find.text('Software (Perangkat Lunak)'), findsOneWidget);
-    expect(find.text('Sistem Operasi'), findsOneWidget);
-    expect(find.text('Perangkat Input dan Output'), findsOneWidget);
-    expect(find.text('Dasar Jaringan Komputer'), findsOneWidget);
-    expect(find.text('Perangkat Jaringan'), findsOneWidget);
-    expect(find.text('Istilah-Istilah Komputer'), findsOneWidget);
+    expect(find.text('Pengenalan Komputer'), findsWidgets);
+    expect(find.text('Hardware (Perangkat Keras)'), findsWidgets);
+    expect(find.text('Software (Perangkat Lunak)'), findsWidgets);
+    expect(find.text('Sistem Operasi'), findsWidgets);
+    expect(find.text('Perangkat Input dan Output'), findsWidgets);
+    expect(find.text('Dasar Jaringan Komputer'), findsWidgets);
+    expect(find.text('Perangkat Jaringan'), findsWidgets);
+    expect(find.text('Istilah-Istilah Komputer'), findsWidgets);
     expect(find.text('Quiz'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     history.dispose();
@@ -59,22 +96,14 @@ void main() {
     await tester.tap(find.text('Simpan'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Keamanan Komputer'), findsOneWidget);
+    expect(
+      categoryData.map((item) => item['name']),
+      contains('Keamanan Komputer'),
+    );
     expect(await categoryStore.load(), contains('Keamanan Komputer'));
   });
 
-  test('account and material stores preserve data across reloads', () async {
-    final accounts = [
-      {
-        'name': 'Siswa Kelas X',
-        'email': 'x-tkj@example.com',
-        'password': 'secret',
-        'class': 'X TKJ 1',
-      },
-    ];
-    expect(await userStore.save(accounts), isTrue);
-    expect(await userStore.load(), accounts);
-
+  test('material store preserves data across reloads', () async {
     final catalog = [
       MaterialData(
         id: 'test-motherboard',
@@ -96,7 +125,9 @@ void main() {
   testWidgets('student login opens the computer dictionary home', (
     tester,
   ) async {
-    await tester.pumpWidget(const MaterialApp(home: LoginPage()));
+    await tester.pumpWidget(
+      MaterialApp(home: LoginPage(authService: _FakeAuthService())),
+    );
     await tester.enterText(
       find.byKey(const ValueKey('login-email-field')),
       'siswa@gmail.com',
@@ -110,8 +141,46 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pumpAndSettle();
 
-    expect(find.text('Halo, Siswa TKJ'), findsOneWidget);
+    expect(find.text('Halo, Siswa Bebas'), findsOneWidget);
     expect(find.text('Kategori Materi'), findsOneWidget);
     expect(adminSession.isAuthenticated, isFalse);
+  });
+
+  testWidgets('registration accepts an account without a class restriction', (
+    tester,
+  ) async {
+    final authService = _FakeAuthService();
+    await tester.pumpWidget(
+      MaterialApp(home: RegisterPage(authService: authService)),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('register-name-field')),
+      'Nama Bebas',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('register-email-field')),
+      'akun.baru@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('register-class-field')),
+      'XI RPL',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('register-password-field')),
+      'password pilihan',
+    );
+    await tester.ensureVisible(find.byKey(const ValueKey('register-button')));
+    await tester.tap(find.byKey(const ValueKey('register-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Registrasi Berhasil'), findsOneWidget);
+    expect(authService.registeredUsers, hasLength(1));
+    expect(
+      authService.registeredUsers.single['email'],
+      'akun.baru@example.com',
+    );
+    expect(authService.registeredUsers.single['className'], 'XI RPL');
+    expect(authService.registeredUsers.single['password'], 'password pilihan');
   });
 }

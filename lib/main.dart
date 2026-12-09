@@ -5,39 +5,14 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'supabase_service.dart';
+
 final ThemeController appThemeController = ThemeController();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await supabaseService.initialize();
   await appThemeController.load();
-  final storedMaterials = await materialCatalogStore.load();
-  if (storedMaterials != null) {
-    materials
-      ..clear()
-      ..addAll(storedMaterials);
-    final migrated = migrateMaterialCategories(materials);
-    if (migrated && !await materialCatalogStore.save(materials)) {
-      debugPrint(
-        'TechExplorer: failed to persist migrated material categories.',
-      );
-    }
-  }
-  final storedCategories = await categoryStore.load();
-  if (storedCategories != null) {
-    categoryData
-      ..clear()
-      ..addAll(storedCategories.map(categoryDetails));
-  } else if (!await categoryStore.save(categoryData)) {
-    debugPrint('TechExplorer: failed to persist default categories.');
-  }
-  final storedUsers = await userStore.load();
-  if (storedUsers != null) {
-    users
-      ..clear()
-      ..addAll(storedUsers);
-  } else if (!await userStore.save(users)) {
-    debugPrint('TechExplorer: failed to persist default account.');
-  }
   runApp(const MyApp());
 }
 
@@ -845,6 +820,25 @@ class MaterialCatalogStore {
   static const String _storageKey = 'tech_explorer_material_catalog_v1';
 
   Future<List<MaterialData>?> load() async {
+    if (supabaseService.isInitialized) {
+      final rows = await supabaseService.client!
+          .from('materials')
+          .select()
+          .order('title');
+      return rows
+          .map(
+            (row) => MaterialData(
+              id: row['id'] as String,
+              title: row['title'] as String,
+              category: row['category'] as String,
+              description: row['description'] as String,
+              content: row['content'] as String,
+              importantPoints: row['important_points'] as String,
+              icon: _materialIconForCodePoint(row['icon_code_point'] as int),
+            ),
+          )
+          .toList(growable: false);
+    }
     try {
       final preferences = await SharedPreferences.getInstance();
       final rawValue = preferences.getString(_storageKey);
@@ -865,6 +859,45 @@ class MaterialCatalogStore {
   }
 
   Future<bool> save(List<MaterialData> catalog) async {
+    if (supabaseService.isInitialized) {
+      try {
+        final client = supabaseService.client!;
+        final currentRows = await client.from('materials').select('id');
+        final currentIds = currentRows
+            .map((row) => row['id'] as String)
+            .toSet();
+        final nextIds = catalog.map((material) => material.id).toSet();
+        if (catalog.isNotEmpty) {
+          await client
+              .from('materials')
+              .upsert(
+                catalog
+                    .map(
+                      (material) => {
+                        'id': material.id,
+                        'title': material.title,
+                        'category': material.category,
+                        'description': material.description,
+                        'content': material.content,
+                        'important_points': material.importantPoints,
+                        'icon_code_point': material.icon.codePoint,
+                      },
+                    )
+                    .toList(),
+                onConflict: 'id',
+              );
+        }
+        for (final id in currentIds.difference(nextIds)) {
+          await client.from('materials').delete().eq('id', id);
+        }
+        return true;
+      } catch (error) {
+        debugPrint(
+          'TechExplorer: failed to save materials to Supabase: $error',
+        );
+        return false;
+      }
+    }
     try {
       final preferences = await SharedPreferences.getInstance();
       return await preferences.setString(
@@ -878,50 +911,6 @@ class MaterialCatalogStore {
 }
 
 final MaterialCatalogStore materialCatalogStore = MaterialCatalogStore();
-
-class UserStore {
-  static const String _storageKey = 'tech_explorer_accounts_v1';
-
-  Future<List<Map<String, String>>?> load() async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      final rawValue = preferences.getString(_storageKey);
-      if (rawValue == null) return null;
-      final decoded = jsonDecode(rawValue);
-      if (decoded is! List) return null;
-      final restored = <Map<String, String>>[];
-      for (final item in decoded) {
-        if (item is! Map ||
-            item['name'] is! String ||
-            item['email'] is! String ||
-            item['password'] is! String ||
-            item['class'] is! String) {
-          return null;
-        }
-        restored.add({
-          'name': item['name'] as String,
-          'email': item['email'] as String,
-          'password': item['password'] as String,
-          'class': item['class'] as String,
-        });
-      }
-      return restored;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<bool> save(List<Map<String, String>> accounts) async {
-    try {
-      final preferences = await SharedPreferences.getInstance();
-      return preferences.setString(_storageKey, jsonEncode(accounts));
-    } catch (_) {
-      return false;
-    }
-  }
-}
-
-final UserStore userStore = UserStore();
 
 class MaterialHistoryEntry {
   final String materialId;
@@ -967,10 +956,11 @@ class MaterialHistoryEntry {
 }
 
 class MaterialHistoryStore extends ChangeNotifier {
-  MaterialHistoryStore({required String userEmail})
+  MaterialHistoryStore({required String userEmail, this.userId})
     : _storageKey = 'recent_materials_${userEmail.trim().toLowerCase()}';
 
   final String _storageKey;
+  final String? userId;
   final List<MaterialHistoryEntry> _entries = [];
   Future<void>? _loadOperation;
   bool _isLoaded = false;
@@ -987,6 +977,28 @@ class MaterialHistoryStore extends ChangeNotifier {
 
   Future<void> _load() async {
     try {
+      if (userId != null && supabaseService.isInitialized) {
+        final rows = await supabaseService.client!
+            .from('material_history')
+            .select('material_id, title, category, last_opened')
+            .eq('user_id', userId!)
+            .order('last_opened', ascending: false);
+        _entries
+          ..clear()
+          ..addAll(
+            rows.map(
+              (row) => MaterialHistoryEntry(
+                materialId: row['material_id'] as String,
+                title: row['title'] as String,
+                category: row['category'] as String,
+                lastOpened: DateTime.parse(row['last_opened'] as String),
+              ),
+            ),
+          );
+        _isLoaded = true;
+        notifyListeners();
+        return;
+      }
       final preferences = await SharedPreferences.getInstance();
       final rawValue = preferences.getString(_storageKey);
       if (rawValue != null) {
@@ -1043,6 +1055,44 @@ class MaterialHistoryStore extends ChangeNotifier {
 
   Future<void> _save() async {
     try {
+      if (userId != null && supabaseService.isInitialized) {
+        final client = supabaseService.client!;
+        final currentRows = await client
+            .from('material_history')
+            .select('material_id')
+            .eq('user_id', userId!);
+        final currentIds = currentRows
+            .map((row) => row['material_id'] as String)
+            .toSet();
+        final nextIds = _entries.map((entry) => entry.materialId).toSet();
+        if (_entries.isNotEmpty) {
+          await client
+              .from('material_history')
+              .upsert(
+                _entries
+                    .map(
+                      (entry) => {
+                        'user_id': userId,
+                        'material_id': entry.materialId,
+                        'title': entry.title,
+                        'category': entry.category,
+                        'last_opened': entry.lastOpened.toIso8601String(),
+                      },
+                    )
+                    .toList(),
+                onConflict: 'user_id,material_id',
+              );
+        }
+        for (final id in currentIds.difference(nextIds)) {
+          await client
+              .from('material_history')
+              .delete()
+              .eq('user_id', userId!)
+              .eq('material_id', id);
+        }
+        _storageFailed = false;
+        return;
+      }
       final preferences = await SharedPreferences.getInstance();
       final success = await preferences.setString(
         _storageKey,
@@ -1447,14 +1497,7 @@ bool migrateMaterialCategories(List<MaterialData> catalog) {
 // DATA USER
 // ============================================================
 
-List<Map<String, String>> users = [
-  {
-    'name': 'Siswa TKJ',
-    'email': 'siswa@gmail.com',
-    'password': '123456',
-    'class': 'X TKJ 1',
-  },
-];
+List<Map<String, String>> users = [];
 
 // ============================================================
 // APP
@@ -1616,7 +1659,9 @@ class _SplashScreenState extends State<SplashScreen>
 // ============================================================
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.authService});
+
+  final AuthService? authService;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -1637,7 +1682,7 @@ class _LoginPageState extends State<LoginPage>
   Future<void> login() async {
     if (_isLoggingIn) return;
     final email = emailController.text.trim();
-    final password = passwordController.text.trim();
+    final password = passwordController.text;
 
     if (email.isEmpty || password.isEmpty) {
       showMessage('Email dan password harus diisi.');
@@ -1645,45 +1690,124 @@ class _LoginPageState extends State<LoginPage>
     }
 
     setState(() => _isLoggingIn = true);
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-    if (!mounted) return;
+    final service = widget.authService ?? supabaseService;
+    AppUser? signedInUser;
+    try {
+      signedInUser = await service.signIn(email, password);
+      if (signedInUser.isAdmin) {
+        adminSession.authenticate();
+      } else {
+        adminSession.clear();
+      }
+      await _loadCloudData(isAdmin: signedInUser.isAdmin);
+      if (!mounted) return;
 
-    if (email == 'admin@gmail.com' && password == 'admin123') {
-      adminSession.authenticate();
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const AdminDashboard()),
-      );
+      if (signedInUser.isAdmin) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const AdminDashboard()),
+        );
+      } else {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => HomePage(
+              userName: signedInUser!.name,
+              userEmail: signedInUser.email,
+              userClass: signedInUser.className,
+              userId: signedInUser.id,
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      var errorMessage = 'Login gagal: $error';
+      if (signedInUser != null) {
+        try {
+          await service.signOut();
+        } catch (signOutError) {
+          errorMessage = '$errorMessage; logout gagal: $signOutError';
+        }
+      }
+      adminSession.clear();
+      if (!mounted) return;
+      setState(() => _isLoggingIn = false);
+      showMessage(errorMessage);
+    }
+  }
 
-      return;
+  Future<void> _loadCloudData({required bool isAdmin}) async {
+    if (!supabaseService.isInitialized) return;
+
+    final defaultCategories = categoryData
+        .map((item) => item['name'] as String)
+        .toList();
+    final defaultMaterials = materials.map((item) => item.copyWith()).toList();
+    final storedCategories = await categoryStore.load();
+    if (storedCategories == null) {
+      throw StateError('Kategori gagal dimuat dari Supabase.');
+    }
+    if (storedCategories.isEmpty && isAdmin) {
+      if (!await categoryStore.save(defaultCategories.map(categoryDetails))) {
+        throw StateError('Kategori awal gagal disimpan ke Supabase.');
+      }
+      categoryData
+        ..clear()
+        ..addAll(defaultCategories.map(categoryDetails));
+    } else {
+      categoryData
+        ..clear()
+        ..addAll(storedCategories.map(categoryDetails));
     }
 
-    adminSession.clear();
-    final user = users.where(
-      (user) => user['email'] == email && user['password'] == password,
-    );
-
-    if (user.isNotEmpty) {
-      final className = user.first['class']?.trim().toUpperCase() ?? '';
-      if (!className.startsWith('X ') ||
-          !(className.contains('TKJ') || className.contains('TJKT'))) {
-        setState(() => _isLoggingIn = false);
-        showMessage('Login hanya tersedia untuk siswa kelas X TKJ/TJKT.');
-        return;
+    final storedMaterials = await materialCatalogStore.load();
+    if (storedMaterials == null) {
+      throw StateError('Materi gagal dimuat dari Supabase.');
+    }
+    if (storedMaterials.isEmpty && isAdmin) {
+      migrateMaterialCategories(defaultMaterials);
+      if (!await materialCatalogStore.save(defaultMaterials)) {
+        throw StateError('Materi awal gagal disimpan ke Supabase.');
       }
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => HomePage(
-            userName: user.first['name']!,
-            userEmail: user.first['email']!,
-            userClass: user.first['class']!,
-          ),
-        ),
-      );
+      materials
+        ..clear()
+        ..addAll(defaultMaterials);
     } else {
-      setState(() => _isLoggingIn = false);
-      showMessage('Email atau password salah.');
+      materials
+        ..clear()
+        ..addAll(storedMaterials);
+    }
+
+    if (isAdmin) {
+      final categoryNames = categoryData
+          .map((item) => item['name'] as String)
+          .toList();
+      final missingCategories = materials
+          .map((material) => material.category)
+          .toSet()
+          .difference(categoryNames.toSet());
+      if (missingCategories.isNotEmpty) {
+        categoryNames.addAll(missingCategories);
+        if (!await categoryStore.save(categoryNames.map(categoryDetails))) {
+          throw StateError('Kategori materi gagal disimpan ke Supabase.');
+        }
+        categoryData
+          ..clear()
+          ..addAll(categoryNames.map(categoryDetails));
+      }
+
+      final profiles = await supabaseService.loadProfiles();
+      users
+        ..clear()
+        ..addAll(
+          profiles.map(
+            (profile) => {
+              'name': profile['name'] as String,
+              'email': profile['email'] as String,
+              'class': profile['class_name'] as String,
+            },
+          ),
+        );
     }
   }
 
@@ -1714,7 +1838,7 @@ class _LoginPageState extends State<LoginPage>
             ),
             const SizedBox(height: 4),
             Text(
-              'Siswa: siswa@gmail.com / 123456   ·   Admin: admin@gmail.com / admin123',
+              'Masuk menggunakan akun yang terdaftar di Supabase.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Colors.white.withValues(alpha: 0.58),
@@ -1828,7 +1952,9 @@ class _LoginPageState extends State<LoginPage>
 // ============================================================
 
 class RegisterPage extends StatefulWidget {
-  const RegisterPage({super.key});
+  const RegisterPage({super.key, this.authService});
+
+  final AuthService? authService;
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -1844,12 +1970,14 @@ class _RegisterPageState extends State<RegisterPage>
     vsync: this,
     duration: const Duration(milliseconds: 750),
   )..forward();
+  bool _isRegistering = false;
 
   Future<void> register() async {
+    if (_isRegistering) return;
     final name = nameController.text.trim();
     final email = emailController.text.trim();
     final className = classController.text.trim();
-    final password = passwordController.text.trim();
+    final password = passwordController.text;
 
     if (name.isEmpty ||
         email.isEmpty ||
@@ -1858,51 +1986,40 @@ class _RegisterPageState extends State<RegisterPage>
       showMessage('Semua data harus diisi.');
       return;
     }
-    final normalizedClass = className.toUpperCase();
-    if (!normalizedClass.startsWith('X ') ||
-        !(normalizedClass.contains('TKJ') ||
-            normalizedClass.contains('TJKT'))) {
-      showMessage('Pendaftaran hanya untuk siswa kelas X TKJ/TJKT.');
-      return;
-    }
-
-    final emailExists = users.any((user) => user['email'] == email);
-
-    if (emailExists) {
-      showMessage('Email sudah terdaftar.');
-      return;
-    }
-
-    final account = {
-      'name': name,
-      'email': email,
-      'password': password,
-      'class': className,
-    };
-    if (!await userStore.save([...users, account])) {
-      showMessage('Akun gagal disimpan. Periksa penyimpanan lalu coba lagi.');
-      return;
-    }
-    users.add(account);
-
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Registrasi Berhasil'),
-        content: const Text(
-          'Akun berhasil dibuat. Silakan login menggunakan akun tersebut.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              Navigator.pop(context);
-            },
-            child: const Text('OK'),
+    setState(() => _isRegistering = true);
+    try {
+      await (widget.authService ?? supabaseService).signUp(
+        name: name,
+        email: email,
+        className: className,
+        password: password,
+      );
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Registrasi Berhasil'),
+          content: const Text(
+            'Akun berhasil dibuat. Jika konfirmasi email aktif, buka tautan '
+            'di email sebelum login.',
           ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.pop(context);
+              },
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      showMessage('Registrasi gagal: $error');
+    } finally {
+      if (mounted) setState(() => _isRegistering = false);
+    }
   }
 
   void showMessage(String message) {
@@ -1946,6 +2063,7 @@ class _RegisterPageState extends State<RegisterPage>
             ),
             const SizedBox(height: 18),
             TextField(
+              key: const ValueKey('register-name-field'),
               controller: nameController,
               style: const TextStyle(color: Colors.white),
               decoration: _authInputDecoration(
@@ -1955,6 +2073,7 @@ class _RegisterPageState extends State<RegisterPage>
             ),
             const SizedBox(height: 13),
             TextField(
+              key: const ValueKey('register-email-field'),
               controller: emailController,
               keyboardType: TextInputType.emailAddress,
               style: const TextStyle(color: Colors.white),
@@ -1965,6 +2084,7 @@ class _RegisterPageState extends State<RegisterPage>
             ),
             const SizedBox(height: 13),
             TextField(
+              key: const ValueKey('register-class-field'),
               controller: classController,
               decoration: _authInputDecoration(
                 'Kelas (contoh: X TKJ 1)',
@@ -1974,6 +2094,7 @@ class _RegisterPageState extends State<RegisterPage>
             ),
             const SizedBox(height: 13),
             TextField(
+              key: const ValueKey('register-password-field'),
               controller: passwordController,
               obscureText: true,
               style: const TextStyle(color: Colors.white),
@@ -1985,7 +2106,8 @@ class _RegisterPageState extends State<RegisterPage>
             const SizedBox(height: 22),
             GradientActionButton(
               key: const ValueKey('register-button'),
-              onPressed: register,
+              onPressed: _isRegistering ? null : register,
+              isLoading: _isRegistering,
               child: const Text('Daftar'),
             ),
           ],
@@ -2003,12 +2125,14 @@ class HomePage extends StatefulWidget {
   final String userName;
   final String userEmail;
   final String userClass;
+  final String? userId;
 
   const HomePage({
     super.key,
     required this.userName,
     required this.userEmail,
     this.userClass = 'X TKJ/TJKT',
+    this.userId,
   });
 
   @override
@@ -2024,13 +2148,27 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _historyStore = MaterialHistoryStore(userEmail: widget.userEmail);
+    _historyStore = MaterialHistoryStore(
+      userEmail: widget.userEmail,
+      userId: widget.userId,
+    );
     _historyStore.load();
     _loadBookmarks();
   }
 
   Future<void> _loadBookmarks() async {
     try {
+      if (widget.userId != null && supabaseService.isInitialized) {
+        final rows = await supabaseService.client!
+            .from('bookmarks')
+            .select('material_id')
+            .eq('user_id', widget.userId!);
+        if (!mounted) return;
+        setState(() {
+          bookmarks = rows.map((row) => row['material_id'] as String).toSet();
+        });
+        return;
+      }
       final preferences = await SharedPreferences.getInstance();
       final stored = preferences.getStringList(_bookmarkStorageKey);
       if (!mounted) return;
@@ -2060,6 +2198,34 @@ class _HomePageState extends State<HomePage> {
   Future<void> _bookmarksChanged() async {
     setState(() {});
     try {
+      if (widget.userId != null && supabaseService.isInitialized) {
+        final client = supabaseService.client!;
+        final currentRows = await client
+            .from('bookmarks')
+            .select('material_id')
+            .eq('user_id', widget.userId!);
+        final currentIds = currentRows
+            .map((row) => row['material_id'] as String)
+            .toSet();
+        if (bookmarks.isNotEmpty) {
+          await client
+              .from('bookmarks')
+              .upsert(
+                bookmarks
+                    .map((id) => {'user_id': widget.userId, 'material_id': id})
+                    .toList(),
+                onConflict: 'user_id,material_id',
+              );
+        }
+        for (final id in currentIds.difference(bookmarks)) {
+          await client
+              .from('bookmarks')
+              .delete()
+              .eq('user_id', widget.userId!)
+              .eq('material_id', id);
+        }
+        return;
+      }
       final preferences = await SharedPreferences.getInstance();
       final saved = await preferences.setStringList(
         _bookmarkStorageKey,
@@ -2517,7 +2683,7 @@ class _HomePageState extends State<HomePage> {
                       const Padding(
                         padding: EdgeInsets.only(top: 4),
                         child: Text(
-                          'Riwayat belum dapat disimpan di perangkat.',
+                          'Riwayat gagal disinkronkan.',
                           style: TextStyle(
                             color: Colors.redAccent,
                             fontSize: 12,
@@ -2572,6 +2738,13 @@ class CategoryStore {
   static const String _storageKey = 'tech_explorer_categories_v1';
 
   Future<List<String>?> load() async {
+    if (supabaseService.isInitialized) {
+      final rows = await supabaseService.client!
+          .from('categories')
+          .select('name')
+          .order('sort_order');
+      return rows.map((row) => row['name'] as String).toList(growable: false);
+    }
     try {
       final preferences = await SharedPreferences.getInstance();
       final rawValue = preferences.getString(_storageKey);
@@ -2587,9 +2760,39 @@ class CategoryStore {
   }
 
   Future<bool> save(Iterable<Map<String, dynamic>> categories) async {
+    if (supabaseService.isInitialized) {
+      try {
+        final client = supabaseService.client!;
+        final names = categories.map((item) => item['name'] as String).toList();
+        final nextNames = names.toSet();
+        final currentRows = await client.from('categories').select('name');
+        final currentNames = currentRows
+            .map((row) => row['name'] as String)
+            .toSet();
+        if (names.isNotEmpty) {
+          await client
+              .from('categories')
+              .upsert(
+                names.indexed
+                    .map((entry) => {'name': entry.$2, 'sort_order': entry.$1})
+                    .toList(),
+                onConflict: 'name',
+              );
+        }
+        for (final name in currentNames.difference(nextNames)) {
+          await client.from('categories').delete().eq('name', name);
+        }
+        return true;
+      } catch (error) {
+        debugPrint(
+          'TechExplorer: failed to save categories to Supabase: $error',
+        );
+        return false;
+      }
+    }
     try {
       final preferences = await SharedPreferences.getInstance();
-      return preferences.setString(
+      return await preferences.setString(
         _storageKey,
         jsonEncode(categories.map((item) => item['name']).toList()),
       );
@@ -3420,7 +3623,16 @@ class ProfilePage extends StatelessWidget {
     required this.onBookmarkChanged,
   });
 
-  void logout(BuildContext context) {
+  Future<void> logout(BuildContext context) async {
+    try {
+      if (supabaseService.isInitialized) await supabaseService.signOut();
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Logout gagal: $error')));
+      return;
+    }
+    if (!context.mounted) return;
     adminSession.clear();
     Navigator.pushAndRemoveUntil(
       context,
@@ -3548,9 +3760,7 @@ class ProfilePage extends StatelessWidget {
               width: double.infinity,
               height: 50,
               child: OutlinedButton.icon(
-                onPressed: () {
-                  logout(context);
-                },
+                onPressed: () => logout(context),
                 icon: const Icon(Icons.logout),
                 label: const Text('Logout'),
               ),
@@ -3624,7 +3834,17 @@ class AdminDashboard extends StatefulWidget {
 class _AdminDashboardState extends State<AdminDashboard> {
   int currentIndex = 0;
 
-  void logout() {
+  Future<void> logout() async {
+    try {
+      if (supabaseService.isInitialized) await supabaseService.signOut();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Logout gagal: $error')));
+      }
+      return;
+    }
+    if (!mounted) return;
     adminSession.clear();
     Navigator.pushAndRemoveUntil(
       context,
@@ -4273,6 +4493,92 @@ class AdminCategoryPage extends StatefulWidget {
   State<AdminCategoryPage> createState() => _AdminCategoryPageState();
 }
 
+class _CategoryEditorDialog extends StatefulWidget {
+  const _CategoryEditorDialog({required this.original, required this.onSave});
+
+  final String original;
+  final Future<bool> Function(String name) onSave;
+
+  @override
+  State<_CategoryEditorDialog> createState() => _CategoryEditorDialogState();
+}
+
+class _CategoryEditorDialogState extends State<_CategoryEditorDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.original,
+  );
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_isSaving || !(_formKey.currentState?.validate() ?? false)) return;
+    setState(() => _isSaving = true);
+    final saved = await widget.onSave(_controller.text.trim());
+    if (!mounted) return;
+    if (!saved) {
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Kategori gagal disimpan. Periksa penyimpanan lalu coba lagi.',
+          ),
+        ),
+      );
+      return;
+    }
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.original.isEmpty ? 'Tambah Kategori' : 'Edit Kategori'),
+    content: Form(
+      key: _formKey,
+      child: TextFormField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: 48,
+        textCapitalization: TextCapitalization.words,
+        decoration: const InputDecoration(labelText: 'Nama kategori'),
+        validator: (value) {
+          final name = value?.trim() ?? '';
+          if (name.isEmpty) return 'Nama kategori wajib diisi.';
+          if (categoryData.any(
+            (item) =>
+                item['name'] != widget.original &&
+                (item['name'] as String).toLowerCase() == name.toLowerCase(),
+          )) {
+            return 'Kategori tersebut sudah ada.';
+          }
+          return null;
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _isSaving ? null : () => Navigator.pop(context),
+        child: const Text('Batal'),
+      ),
+      FilledButton(
+        onPressed: _isSaving ? null : _save,
+        child: _isSaving
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Text('Simpan'),
+      ),
+    ],
+  );
+}
+
 class _AdminCategoryPageState extends State<AdminCategoryPage> {
   Future<bool> _saveCategories(List<String> names, {int? removedIndex}) async {
     final previousNames = categoryData
@@ -4306,83 +4612,23 @@ class _AdminCategoryPageState extends State<AdminCategoryPage> {
 
   Future<void> _editCategory({int? index}) async {
     final original = index == null ? '' : categoryData[index]['name'] as String;
-    final controller = TextEditingController(text: original);
-    final formKey = GlobalKey<FormState>();
-    var saving = false;
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(index == null ? 'Tambah Kategori' : 'Edit Kategori'),
-          content: Form(
-            key: formKey,
-            child: TextFormField(
-              controller: controller,
-              autofocus: true,
-              maxLength: 48,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(labelText: 'Nama kategori'),
-              validator: (value) {
-                final name = value?.trim() ?? '';
-                if (name.isEmpty) return 'Nama kategori wajib diisi.';
-                if (categoryData.any(
-                  (item) =>
-                      item['name'] != original &&
-                      (item['name'] as String).toLowerCase() ==
-                          name.toLowerCase(),
-                )) {
-                  return 'Kategori tersebut sudah ada.';
-                }
-                return null;
-              },
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(dialogContext),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              onPressed: saving
-                  ? null
-                  : () async {
-                      if (!(formKey.currentState?.validate() ?? false)) return;
-                      setDialogState(() => saving = true);
-                      final names = categoryData
-                          .map((item) => item['name'] as String)
-                          .toList();
-                      if (index == null) {
-                        names.add(controller.text.trim());
-                      } else {
-                        names[index] = controller.text.trim();
-                      }
-                      if (!await _saveCategories(names)) {
-                        if (!dialogContext.mounted) return;
-                        setDialogState(() => saving = false);
-                        ScaffoldMessenger.of(dialogContext).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Kategori gagal disimpan. Periksa penyimpanan lalu coba lagi.',
-                            ),
-                          ),
-                        );
-                        return;
-                      }
-                      if (dialogContext.mounted) Navigator.pop(dialogContext);
-                    },
-              child: saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Simpan'),
-            ),
-          ],
-        ),
+      builder: (_) => _CategoryEditorDialog(
+        original: original,
+        onSave: (name) async {
+          final names = categoryData
+              .map((item) => item['name'] as String)
+              .toList();
+          if (index == null) {
+            names.add(name);
+          } else {
+            names[index] = name;
+          }
+          return _saveCategories(names);
+        },
       ),
     );
-    controller.dispose();
   }
 
   Future<void> _deleteCategory(int index) async {
