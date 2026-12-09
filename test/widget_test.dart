@@ -172,6 +172,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.text('Registrasi Berhasil'), findsOneWidget);
+    expect(
+      find.text(
+        'Akun berhasil dibuat. Silakan login dengan email dan password yang '
+        'baru didaftarkan.',
+      ),
+      findsOneWidget,
+    );
     expect(authService.registeredUsers, hasLength(1));
     expect(
       authService.registeredUsers.single['email'],
