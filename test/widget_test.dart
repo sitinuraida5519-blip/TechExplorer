@@ -26,7 +26,7 @@ class _FakeAuthService implements AuthService {
   Future<void> signOut() async {}
 
   @override
-  Future<void> signUp({
+  Future<bool> signUp({
     required String name,
     required String email,
     required String className,
@@ -38,6 +38,7 @@ class _FakeAuthService implements AuthService {
       'className': className,
       'password': password,
     });
+    return false;
   }
 }
 
@@ -146,7 +147,7 @@ void main() {
     expect(adminSession.isAuthenticated, isFalse);
   });
 
-  testWidgets('registration accepts an account without a class restriction', (
+  testWidgets('registration accepts an account without a class', (
     tester,
   ) async {
     final authService = _FakeAuthService();
@@ -160,10 +161,6 @@ void main() {
     await tester.enterText(
       find.byKey(const ValueKey('register-email-field')),
       'akun.baru@example.com',
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('register-class-field')),
-      'XI RPL',
     );
     await tester.enterText(
       find.byKey(const ValueKey('register-password-field')),
@@ -180,7 +177,7 @@ void main() {
       authService.registeredUsers.single['email'],
       'akun.baru@example.com',
     );
-    expect(authService.registeredUsers.single['className'], 'XI RPL');
+    expect(authService.registeredUsers.single['className'], isEmpty);
     expect(authService.registeredUsers.single['password'], 'password pilihan');
   });
 }

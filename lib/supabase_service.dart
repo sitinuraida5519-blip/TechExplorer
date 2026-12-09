@@ -20,7 +20,7 @@ class AppUser {
 
 abstract interface class AuthService {
   Future<AppUser> signIn(String email, String password);
-  Future<void> signUp({
+  Future<bool> signUp({
     required String name,
     required String email,
     required String className,
@@ -85,7 +85,7 @@ class SupabaseService implements AuthService {
   }
 
   @override
-  Future<void> signUp({
+  Future<bool> signUp({
     required String name,
     required String email,
     required String className,
@@ -99,6 +99,7 @@ class SupabaseService implements AuthService {
     if (response.user == null) {
       throw StateError('Supabase tidak berhasil membuat akun.');
     }
+    return response.session == null;
   }
 
   @override

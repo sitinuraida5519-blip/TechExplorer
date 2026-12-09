@@ -1979,29 +1979,31 @@ class _RegisterPageState extends State<RegisterPage>
     final className = classController.text.trim();
     final password = passwordController.text;
 
-    if (name.isEmpty ||
-        email.isEmpty ||
-        className.isEmpty ||
-        password.isEmpty) {
-      showMessage('Semua data harus diisi.');
+    if (name.isEmpty || email.isEmpty || password.isEmpty) {
+      showMessage('Nama, email, dan password harus diisi.');
       return;
     }
     setState(() => _isRegistering = true);
     try {
-      await (widget.authService ?? supabaseService).signUp(
-        name: name,
-        email: email,
-        className: className,
-        password: password,
-      );
+      final requiresEmailConfirmation =
+          await (widget.authService ?? supabaseService).signUp(
+            name: name,
+            email: email,
+            className: className,
+            password: password,
+          );
       if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('Registrasi Berhasil'),
-          content: const Text(
-            'Akun berhasil dibuat. Jika konfirmasi email aktif, buka tautan '
-            'di email sebelum login.',
+          content: Text(
+            requiresEmailConfirmation
+                ? 'Akun berhasil dibuat. Buka tautan konfirmasi yang dikirim '
+                      'ke email sebelum login. Periksa folder Spam jika email '
+                      'tidak terlihat.'
+                : 'Akun berhasil dibuat. Silakan login dengan email dan '
+                      'password yang baru didaftarkan.',
           ),
           actions: [
             TextButton(
@@ -2087,7 +2089,7 @@ class _RegisterPageState extends State<RegisterPage>
               key: const ValueKey('register-class-field'),
               controller: classController,
               decoration: _authInputDecoration(
-                'Kelas (contoh: X TKJ 1)',
+                'Kelas (opsional)',
                 Icons.school_outlined,
               ),
               style: const TextStyle(color: Colors.white),

@@ -39,6 +39,13 @@ Schema aman dijalankan ulang: data bawaan yang sudah ada tidak ditimpa.
 Schema membuat profil otomatis saat akun Auth didaftarkan dan mengaktifkan RLS
 agar siswa hanya bisa mengakses bookmark serta riwayat miliknya sendiri.
 
+Pendaftaran email saat ini memerlukan konfirmasi email. Setelah mendaftar,
+buka tautan konfirmasi yang dikirim ke email sebelum login. Untuk pengujian
+tanpa email konfirmasi, buka **Authentication → Providers → Email** di
+Supabase Dashboard lalu nonaktifkan **Confirm email**. Untuk penggunaan nyata,
+biarkan konfirmasi aktif dan atur SMTP sendiri melalui pengaturan SMTP Supabase;
+pengiriman email bawaan Supabase dapat memiliki batas pengiriman.
+
 ### 2. Cek konfigurasi aplikasi
 
 File `supabase.json` di root project sudah disiapkan untuk project ini. Jika
@@ -72,10 +79,10 @@ terminal; aplikasi memerlukan konfigurasi Supabase saat mulai.
 
 ### 4. Buat akun admin pertama
 
-1. Di aplikasi, buka **Registrasi** dan buat akun dengan kelas, misalnya
-   `X TKJ 1`. Gunakan email yang bisa kamu akses.
-2. Jika konfirmasi email aktif di Supabase, buka email konfirmasi sebelum
-   mencoba login.
+1. Di aplikasi, buka **Registrasi** dan buat akun. Kolom kelas opsional; gunakan
+   email yang bisa kamu akses.
+2. Buka tautan konfirmasi yang dikirim ke email sebelum mencoba login. Periksa
+   folder Spam jika email tidak terlihat.
 3. Kembali ke Supabase Dashboard → **SQL Editor** → **New query**. Ganti alamat
    email di query ini dengan email akun yang baru dibuat, lalu klik **Run**:
 
