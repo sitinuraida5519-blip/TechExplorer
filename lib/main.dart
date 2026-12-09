@@ -1679,6 +1679,16 @@ class _LoginPageState extends State<LoginPage>
     duration: const Duration(milliseconds: 850),
   )..forward();
 
+  String _loginErrorMessage(Object error) {
+    final details = error.toString().toLowerCase();
+    if (details.contains('email_not_confirmed') ||
+        details.contains('email not confirmed')) {
+      return 'Email belum dikonfirmasi. Buka tautan verifikasi yang dikirim '
+          'ke email dan periksa folder Spam.';
+    }
+    return 'Login gagal: $error';
+  }
+
   Future<void> login() async {
     if (_isLoggingIn) return;
     final email = emailController.text.trim();
@@ -1721,7 +1731,7 @@ class _LoginPageState extends State<LoginPage>
         );
       }
     } catch (error) {
-      var errorMessage = 'Login gagal: $error';
+      var errorMessage = _loginErrorMessage(error);
       if (signedInUser != null) {
         try {
           await service.signOut();
@@ -1802,9 +1812,11 @@ class _LoginPageState extends State<LoginPage>
         ..addAll(
           profiles.map(
             (profile) => {
+              'id': profile['id'] as String,
               'name': profile['name'] as String,
               'email': profile['email'] as String,
               'class': profile['class_name'] as String,
+              'role': profile['role'] as String,
             },
           ),
         );
@@ -4743,11 +4755,78 @@ class _AdminCategoryPageState extends State<AdminCategoryPage> {
 // ADMIN USER
 // ============================================================
 
-class AdminUserPage extends StatelessWidget {
-  const AdminUserPage({super.key});
+class AdminUserPage extends StatefulWidget {
+  const AdminUserPage({super.key, this.adminUserService});
+
+  final AdminUserService? adminUserService;
+
+  @override
+  State<AdminUserPage> createState() => _AdminUserPageState();
+}
+
+class _AdminUserPageState extends State<AdminUserPage> {
+  final Set<String> _deletingUserIds = {};
+
+  Future<void> _confirmDelete(Map<String, String> user) async {
+    final userId = user['id'];
+    if (userId == null || userId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('ID pengguna tidak ditemukan.')),
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Hapus pengguna?'),
+        content: Text(
+          'Akun ${user['name']} (${user['email']}) dan data terkait akan '
+          'dihapus permanen.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm-delete-user'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deletingUserIds.add(userId));
+    try {
+      await (widget.adminUserService ?? supabaseService).deleteUser(userId);
+      if (!mounted) return;
+      setState(() {
+        users.removeWhere((item) => item['id'] == userId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Akun ${user['email']} berhasil dihapus.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final errorDetails = error.toString();
+      final message = errorDetails.contains('PGRST202')
+          ? 'Fungsi hapus belum dipasang di Supabase. Jalankan '
+                'supabase/admin_delete_user.sql di SQL Editor, lalu coba lagi.'
+          : 'Gagal menghapus pengguna: $error';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) setState(() => _deletingUserIds.remove(userId));
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final currentUserId = supabaseService.client?.auth.currentUser?.id;
+
     return SafeArea(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -4773,29 +4852,54 @@ class AdminUserPage extends StatelessWidget {
           const SizedBox(height: 15),
 
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(20),
-              itemCount: users.length,
-              itemBuilder: (_, index) {
-                final user = users[index];
+            child: users.isEmpty
+                ? const Center(child: Text('Belum ada pengguna.'))
+                : ListView.builder(
+                    padding: const EdgeInsets.all(20),
+                    itemCount: users.length,
+                    itemBuilder: (_, index) {
+                      final user = users[index];
+                      final userId = user['id'];
+                      final isCurrentUser = userId == currentUserId;
+                      final isDeleting =
+                          userId != null && _deletingUserIds.contains(userId);
 
-                return Card(
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: Theme.of(context)
-                          .colorScheme
-                          .primaryContainer,
-                      child: Icon(
-                        Icons.person,
-                        color: Theme.of(context).colorScheme.primary,
-                      ),
-                    ),
-                    title: Text(user['name'] ?? ''),
-                    subtitle: Text('${user['email']}\n${user['class']}'),
+                      return Card(
+                        child: ListTile(
+                          leading: CircleAvatar(
+                            backgroundColor: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
+                            child: Icon(
+                              Icons.person,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ),
+                          title: Text(user['name'] ?? ''),
+                          subtitle: Text('${user['email']}\n${user['class']}'),
+                          trailing: IconButton(
+                            tooltip: isCurrentUser
+                                ? 'Tidak dapat menghapus akun sendiri'
+                                : 'Hapus pengguna',
+                            onPressed:
+                                isCurrentUser || isDeleting || userId == null
+                                ? null
+                                : () => _confirmDelete(user),
+                            icon: isDeleting
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.delete_outline),
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
           ),
         ],
       ),

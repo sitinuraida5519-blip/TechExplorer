@@ -38,6 +38,9 @@ Schema aman dijalankan ulang: data bawaan yang sudah ada tidak ditimpa.
 
 Schema membuat profil otomatis saat akun Auth didaftarkan dan mengaktifkan RLS
 agar siswa hanya bisa mengakses bookmark serta riwayat miliknya sendiri.
+Untuk project yang sudah memakai schema ini, salin dan jalankan
+`supabase/admin_delete_user.sql` melalui **Supabase Dashboard → SQL Editor**.
+Project baru mendapat fungsi tersebut dari `supabase/schema.sql`.
 
 Pendaftaran email saat ini memerlukan konfirmasi email. Setelah mendaftar,
 buka tautan konfirmasi yang dikirim ke email sebelum login. Untuk pengujian
@@ -71,7 +74,7 @@ repo. Gunakan hanya publishable key di aplikasi client—jangan pernah gunakan
 
   ```sh
   flutter pub get
-  flutter run --dart-define-from-file=supabase.json
+  flutter run -d chrome --dart-define-from-file=supabase.json
   ```
 
 Jangan jalankan aplikasi tanpa `--dart-define-from-file=supabase.json` dari
@@ -142,6 +145,6 @@ flutter test
 
 ```sh
 flutter pub get
-flutter run --dart-define-from-file=supabase.json
+flutter run -d chrome --dart-define-from-file=supabase.json
 flutter test
 ```

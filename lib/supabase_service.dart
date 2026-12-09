@@ -29,7 +29,11 @@ abstract interface class AuthService {
   Future<void> signOut();
 }
 
-class SupabaseService implements AuthService {
+abstract interface class AdminUserService {
+  Future<void> deleteUser(String userId);
+}
+
+class SupabaseService implements AuthService, AdminUserService {
   static const _url = String.fromEnvironment('SUPABASE_URL');
   static const _publishableKey = String.fromEnvironment(
     'SUPABASE_PUBLISHABLE_KEY',
@@ -107,10 +111,18 @@ class SupabaseService implements AuthService {
     await _requireClient().auth.signOut();
   }
 
+  @override
+  Future<void> deleteUser(String userId) async {
+    await _requireClient().rpc(
+      'admin_delete_user',
+      params: {'target_user_id': userId},
+    );
+  }
+
   Future<List<Map<String, dynamic>>> loadProfiles() async {
     final rows = await _requireClient()
         .from('profiles')
-        .select('name, email, class_name, role')
+        .select('id, name, email, class_name, role')
         .order('name');
     return rows
         .map((row) => Map<String, dynamic>.from(row))

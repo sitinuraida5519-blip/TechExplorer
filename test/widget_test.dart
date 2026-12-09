@@ -6,10 +6,14 @@ import 'package:flutter_application_1/main.dart';
 import 'package:flutter_application_1/supabase_service.dart';
 
 class _FakeAuthService implements AuthService {
+  _FakeAuthService({this.signInError});
+
+  final String? signInError;
   final List<Map<String, String>> registeredUsers = [];
 
   @override
   Future<AppUser> signIn(String email, String password) async {
+    if (signInError != null) throw StateError(signInError!);
     if (email.isEmpty || password.isEmpty) {
       throw StateError('Email atau password salah.');
     }
@@ -42,10 +46,20 @@ class _FakeAuthService implements AuthService {
   }
 }
 
+class _FakeAdminUserService implements AdminUserService {
+  final List<String> deletedUserIds = [];
+
+  @override
+  Future<void> deleteUser(String userId) async {
+    deletedUserIds.add(userId);
+  }
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     adminSession.clear();
+    users.clear();
   });
 
   testWidgets('student home shows the eight computer-learning categories', (
@@ -84,6 +98,34 @@ void main() {
 
     expect(find.text('Akses admin diperlukan'), findsOneWidget);
     expect(find.text('Kelola Kategori'), findsNothing);
+  });
+
+  testWidgets('admin can delete a user after confirmation', (tester) async {
+    adminSession.authenticate();
+    users.add({
+      'id': 'user-to-delete',
+      'name': 'Siswa Contoh',
+      'email': 'siswa@example.com',
+      'class': 'X TKJ 1',
+      'role': 'student',
+    });
+    final adminUserService = _FakeAdminUserService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AdminUserPage(adminUserService: adminUserService)),
+      ),
+    );
+    await tester.tap(find.byTooltip('Hapus pengguna'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hapus pengguna?'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-delete-user')));
+    await tester.pumpAndSettle();
+
+    expect(adminUserService.deletedUserIds, ['user-to-delete']);
+    expect(users, isEmpty);
+    expect(find.text('Belum ada pengguna.'), findsOneWidget);
   });
 
   testWidgets('admin can add and persist a learning category', (tester) async {
@@ -145,6 +187,31 @@ void main() {
     expect(find.text('Halo, Siswa Bebas'), findsOneWidget);
     expect(find.text('Kategori Materi'), findsOneWidget);
     expect(adminSession.isAuthenticated, isFalse);
+  });
+
+  testWidgets('login explains when a registered email is unconfirmed', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LoginPage(
+          authService: _FakeAuthService(signInError: 'email_not_confirmed'),
+        ),
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-email-field')),
+      'akun.baru@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password-field')),
+      'password pilihan',
+    );
+    await tester.tap(find.byKey(const ValueKey('login-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('Email belum dikonfirmasi'), findsOneWidget);
   });
 
   testWidgets('registration accepts an account without a class', (
